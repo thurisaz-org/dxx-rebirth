@@ -15,6 +15,7 @@ import subprocess
 import sys
 import typing
 import os
+import shutil
 import SCons.Util
 import SCons.Script
 from functools import cached_property
@@ -108,8 +109,25 @@ class ToolchainInformation(StaticSubprocess):
 	def get_tool_path(env: SCons.Environment, tool: str, _qcall=StaticSubprocess.qcall):
 		# Include $LINKFLAGS since -fuse-ld=gold influences the path
 		# printed for the linker.
-		tool = env.subst(f'$CXX $CXXFLAGS $LINKFLAGS -print-prog-name={tool}')
-		return tool, _qcall(tool).out.strip()
+			cxx_command = env.subst('$CXX')
+			try:
+				cxx_executable = shlex.split(cxx_command, posix=False)[0]
+			except ValueError:
+				cxx_executable = cxx_command
+			cxx_basename = os.path.basename(cxx_executable).lower()
+			if cxx_basename in ('cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'):
+				if tool == 'ld':
+					link_command = env.subst('$LINK')
+					try:
+						link_executable = shlex.split(link_command, posix=False)[0]
+					except ValueError:
+						link_executable = link_command
+					link_path = shutil.which(link_executable) or link_executable
+					return link_command, (link_path.encode() if isinstance(link_path, str) else link_path)
+				cxx_path = shutil.which(cxx_executable) or cxx_executable
+				return cxx_command, (cxx_path.encode() if isinstance(cxx_path, str) else cxx_path)
+			tool = env.subst(f'$CXX $CXXFLAGS $LINKFLAGS -print-prog-name={tool}')
+			return tool, _qcall(tool).out.strip()
 	@staticmethod
 	def show_partial_environ(env: SCons.Environment, user_settings, f: collections.abc.Callable[[str], None], msgprefix: str, append_newline='\n'):
 		f(f'{msgprefix}: CHOST: {(user_settings.CHOST)!r}{append_newline}')
@@ -1123,6 +1141,10 @@ void test_virtual_function_supported::a() {}
 	def _check_cxx_conformance_level(self, context):
 		# Testing the compiler option parser only needs Compile, even when LTO
 		# is enabled.
+		if getattr(self.user_settings, 'use_msvc', False):
+			context.Message(f'{self.msgprefix}: checking whether C++ compiler accepts -std option...')
+			context.Result('(skipped) use /std:c++20 for MSVC')
+			return
 		Compile = self._Compile
 		for level in (
 			# List standards in descending order of preference.
@@ -1134,7 +1156,9 @@ void test_virtual_function_supported::a() {}
 			if Compile(context, text='', msg=f'whether C++ compiler accepts {opt}', successflags={'CXXFLAGS': (opt,)}, calling_function=f'cxx{level}'):
 				return
 		raise SCons.Errors.StopError('C++ compiler does not accept any supported C++ -std option.')
-	def _Test(self,context,text,msg,action,main='',ext='.cpp',testflags={},successflags={},skipped=None,successmsg=None,failuremsg=None,expect_failure=False,calling_function=None,__flags_Werror = {'CXXFLAGS' : ['-Werror']}):
+	def _Test(self,context,text,msg,action,main='',ext='.cpp',testflags={},successflags={},skipped=None,successmsg=None,failuremsg=None,expect_failure=False,calling_function=None,__flags_Werror=None):
+		if __flags_Werror is None:
+			__flags_Werror = {'CXXFLAGS': ['/WX']} if getattr(self.user_settings, 'use_msvc', False) else {'CXXFLAGS': ['-Werror']}
 		if calling_function is None:
 			calling_function = self._find_calling_sconf_function()
 		context.Message(f'{self.msgprefix}: checking {msg}...')
@@ -2761,7 +2785,10 @@ unsigned g(unsigned i)
 		_mangle_compiler_option_name=__mangle_compiler_option_name,
 		_mangle_linker_option_name=__mangle_linker_option_name
 	):
-		if self.user_settings.host_platform == 'win32':
+		if getattr(self.user_settings, 'use_msvc', False):
+			ccopts = []
+			ldopts = ('/LARGEADDRESSAWARE', '/DYNAMICBASE', '/NXCOMPAT')
+		elif self.user_settings.host_platform == 'win32':
 			ldopts = self.__preferred_win32_linker_options
 		Compile = self.Compile
 		Link = self.Link
@@ -3717,6 +3744,13 @@ class DXXCommon(LazyObjectConstructor):
 							'allowed_values' : ('darwin', 'linux', 'freebsd', 'openbsd', 'win32', 'haiku1'),
 							}
 						),
+					('win32_toolchain',
+						'auto',
+						'select Windows toolchain (auto, mingw, or msvc)',
+						{
+							'allowed_values': ('auto', 'mingw', 'msvc'),
+						}
+					),
 					('raspberrypi', None, 'build for Raspberry Pi (automatically selects opengles)', {'ignorecase': 2, 'map': {'1':'yes', 'true':'yes', '0':'no', 'false':'no'}, 'allowed_values': ('yes', 'no', 'mesa')}),
 				),
 			},
@@ -4057,12 +4091,43 @@ class DXXCommon(LazyObjectConstructor):
 	# Settings to apply to mingw32 builds
 	class Win32PlatformSettings(_PlatformSettings):
 		ogllibs = ['opengl32', 'glu32']
-		tools = ('mingw',)
+		def __init__(self, program, user_settings):
+			super().__init__(program, user_settings)
+			self.use_msvc = self.__select_toolchain(user_settings)
+			self.tools = ('msvc',) if self.use_msvc else ('mingw',)
+			user_settings.use_msvc = self.use_msvc
+		def __select_toolchain(self, user_settings):
+			choice = getattr(user_settings, 'win32_toolchain', 'auto') or 'auto'
+			choice = choice.lower()
+			if choice == 'msvc':
+				return True
+			if choice == 'mingw':
+				return False
+			cxx = user_settings.CXX or os.environ.get('CXX')
+			if cxx:
+				try:
+					executable = shlex.split(cxx, posix=False)[0]
+				except ValueError:
+					executable = cxx
+				cxx_base = os.path.basename(executable).lower()
+				if cxx_base in ('cl', 'cl.exe', 'clang-cl', 'clang-cl.exe'):
+					return True
+			if os.environ.get('VCINSTALLDIR'):
+				return True
+			return False
 		def adjust_environment(self,program,env):
-			env.Append(
-				CPPDEFINES = ['_WIN32', 'WIN32_LEAN_AND_MEAN'],
-				LINKFLAGS = ['-mwindows'],
-			)
+			if self.use_msvc:
+				env.AppendUnique(
+					CPPDEFINES = ['_WIN32', 'WIN32_LEAN_AND_MEAN', '_CRT_SECURE_NO_WARNINGS', '_CRT_NONSTDC_NO_DEPRECATE'],
+				)
+				env.AppendUnique(
+					LINKFLAGS = ['/SUBSYSTEM:WINDOWS'],
+				)
+			else:
+				env.Append(
+					CPPDEFINES = ['_WIN32', 'WIN32_LEAN_AND_MEAN'],
+					LINKFLAGS = ['-mwindows'],
+				)
 	class DarwinPlatformSettings(_PlatformSettings):
 		# Darwin targets include Objective-C (not Objective-C++) code to
 		# access Apple-specific functionality.  Add 'gcc' to the target
@@ -4479,52 +4544,61 @@ class DXXCommon(LazyObjectConstructor):
 			)
 			del nonblank_builddir
 
-		cxxflags = [
-			'-ftabstop=4',
-			'-Wall',
-			'-Wformat=2',
-			'-Wextra',
-			'-Wmissing-braces',
-			'-Wmissing-include-dirs',
-			'-Wuninitialized',
-			'-Wundef',
-			'-Wpointer-arith',
-			'-Wcast-qual',
-			'-Wmissing-declarations',
-			'-Wvla',
-			]
-		if self.user_settings.lto:
-			# clang does not support `=N` syntax, so use the bare form `-flto`
-			# for `user_settings.lto=1`.  This allows `lto=1` to do the right
-			# thing for clang users.  gcc effectively treats `-flto` as
-			# `-flto=1`.
-			#
-			# Users who set `user_settings.lto=2` (or higher) need a compiler that
-			# understands the `=N` syntax.  This script makes no attempt to
-			# detect whether the compiler understands that syntax.
-			#
-			# The list of flags is prepended to the compiler options, so a
-			# user-specified CXXFLAGS can override `-flto` later, if needed.
-			cxxflags.append(f'-flto={self.user_settings.lto}' if self.user_settings.lto > 1 else '-flto')
-		env.Prepend(CXXFLAGS = cxxflags)
-		env.Append(
-			CXXFLAGS = ['-funsigned-char'],
-			CPPPATH = ['common/include', 'common/main', '.'],
-			CPPFLAGS = SCons.Util.CLVar('-Wno-sign-compare'),
-			CPPDEFINES = [
-			# PhysFS 2.1 and later deprecate functions PHYSFS_read,
-			# PHYSFS_write, which Rebirth uses extensively.  PhysFS 2.0
-			# does not implement the new non-deprecated functions.
-			# Disable the deprecation error until PhysFS 2.0 support is
-			# removed.
+		use_msvc = getattr(self.user_settings, 'use_msvc', False)
+		if use_msvc:
+			env.Prepend(CXXFLAGS = [
+				'/nologo',
+				'/std:c++20',
+				'/permissive-',
+				'/Zc:preprocessor',
+				'/Zc:__cplusplus',
+				'/EHsc',
+				'/W4',
+				'/FC',
+			])
+			env.AppendUnique(CXXFLAGS = ['/utf-8', '/J'])
+		else:
+			cxxflags = [
+				'-ftabstop=4',
+				'-Wall',
+				'-Wformat=2',
+				'-Wextra',
+				'-Wmissing-braces',
+				'-Wmissing-include-dirs',
+				'-Wuninitialized',
+				'-Wundef',
+				'-Wpointer-arith',
+				'-Wcast-qual',
+				'-Wmissing-declarations',
+				'-Wvla',
+				]
+			if self.user_settings.lto:
+				# clang does not support `=N` syntax, so use the bare form `-flto`
+				# for `user_settings.lto=1`.  This allows `lto=1` to do the right
+				# thing for clang users.  gcc effectively treats `-flto` as
+				# `-flto=1`.
+				#
+				# Users who set `user_settings.lto=2` (or higher) need a compiler that
+				# understands the `=N` syntax.  This script makes no attempt to
+				# detect whether the compiler understands that syntax.
+				#
+				# The list of flags is prepended to the compiler options, so a
+				# user-specified CXXFLAGS can override `-flto` later, if needed.
+				cxxflags.append(f'-flto={self.user_settings.lto}' if self.user_settings.lto > 1 else '-flto')
+			env.Prepend(CXXFLAGS = cxxflags)
+		common_append_kwargs = {
+			'CPPPATH': ['common/include', 'common/main', '.'],
+			'CPPDEFINES': [
 				('PHYSFS_DEPRECATED', ''),
-				# Every file that sees `CGameArg` must know whether a sharepath
-				# exists.  Most files do not need to know the value of
-				# sharepath.  Pass only its existence, so that changing the
-				# sharepath does not needlessly rebuild those files.
 				('DXX_USE_SHAREPATH', int(not not user_settings.sharepath)),
 			],
-		)
+		}
+		if use_msvc:
+			env.Append(**common_append_kwargs)
+		else:
+			common_append_kwargs['CXXFLAGS'] = ['-funsigned-char']
+			common_append_kwargs['CPPFLAGS'] = SCons.Util.CLVar('-Wno-sign-compare')
+			env.Append(**common_append_kwargs)
 		add_flags = defaultdict(list)
 		if user_settings.builddir:
 			add_flags['CPPPATH'].append(user_settings.builddir)
@@ -4867,6 +4941,7 @@ SConf test results
 """ for n,v in tests._sconf_results)}
  */
 '''
+		conf.config_h_text += '\n#include "compiler-compat.h"\n'
 		conf.Finish()
 		self.configure_pch_flags = tests.pch_flags
 		add_flags = self.configure_added_environment_flags
@@ -5121,13 +5196,31 @@ class DXXProgram(DXXCommon):
 			Depends(resfile, File(j(rcdir, 'dxx-rebirth.manifest')))
 			Depends(resfile, File(j(rcdir, f'{program.target}.ico')))
 			self.platform_objects = [resfile]
-			env.Prepend(
-				CXXFLAGS = ['-fno-omit-frame-pointer'],
-				RCFLAGS = [f'-D{d[0]}={d[1]}' for d in program.env_CPPDEFINES] + ['-D' f'DXX_VERSION_SEQ={program.DXX_VERSION_SEQ}'],
-			)
-			env.Append(
-				LIBS = ['wsock32', 'ws2_32', 'winmm', 'mingw32'],
-			)
+			def _format_rc_define(prefix, define):
+				if isinstance(define, tuple):
+					name, value = define
+					if value in (None, ''):
+						return f'{prefix}{name}'
+					return f'{prefix}{name}={value}'
+				return f'{prefix}{define}'
+			if getattr(self.user_settings, 'use_msvc', False):
+				rc_prefix = '/d'
+				env.Prepend(
+					CXXFLAGS = ['/Oy-'],
+					RCFLAGS = [_format_rc_define(rc_prefix, d) for d in program.env_CPPDEFINES] + [f'{rc_prefix}DXX_VERSION_SEQ={program.DXX_VERSION_SEQ}'],
+				)
+				env.AppendUnique(
+					LIBS = ['ws2_32', 'winmm', 'user32', 'gdi32'],
+				)
+			else:
+				rc_prefix = '-D'
+				env.Prepend(
+					CXXFLAGS = ['-fno-omit-frame-pointer'],
+					RCFLAGS = [_format_rc_define(rc_prefix, d) for d in program.env_CPPDEFINES] + [f'{rc_prefix}DXX_VERSION_SEQ={program.DXX_VERSION_SEQ}'],
+				)
+				env.Append(
+					LIBS = ['wsock32', 'ws2_32', 'winmm', 'mingw32'],
+				)
 	# Settings to apply to Apple builds
 	class DarwinPlatformSettings(DXXCommon.DarwinPlatformSettings):
 		def adjust_environment(self,program,env):
@@ -5230,11 +5323,13 @@ class DXXProgram(DXXCommon):
 		CPPDEFINES = list(self.env_CPPDEFINES)
 		# For PRIi64
 		CPPDEFINES.append(('__STDC_FORMAT_MACROS',))
-		env.Append(
-			CPPDEFINES = CPPDEFINES,
-			CPPPATH = [os.path.join(self.srcdir, 'main')],
-			LIBS = ['m'],
-		)
+		append_kwargs = {
+			'CPPDEFINES': CPPDEFINES,
+			'CPPPATH': [os.path.join(self.srcdir, 'main')],
+		}
+		if not getattr(self.user_settings, 'use_msvc', False):
+			append_kwargs['LIBS'] = ['m']
+		env.Append(**append_kwargs)
 
 	def register_program(self):
 		user_settings = self.user_settings

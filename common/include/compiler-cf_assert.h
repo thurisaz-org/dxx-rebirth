@@ -74,6 +74,7 @@
  * that will arise.
  */
 #include <cassert>
+#include "compiler-compat.h"
 #if defined(DXX_CF_ASSERT_ASSERT)
 #define cf_assert	assert
 #else

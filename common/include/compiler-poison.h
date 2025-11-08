@@ -8,6 +8,8 @@
 #include <memory>
 #include <span>
 
+#include "compiler-compat.h"
+
 #if DXX_HAVE_POISON_VALGRIND
 #include <valgrind/memcheck.h>
 #endif
@@ -77,11 +79,7 @@ static void DXX_CHECK_VAR_IS_DEFINED(const T &b)
 #define DXX_READ_BUILTIN_TYPE_IF_SIZE(TYPE)	\
 	if constexpr (sizeof(T) == sizeof(TYPE))	\
 	{	\
-		/* Tell the compiler to load the value into a register or memory
-		 * location, so that this line reads the value and triggers any
-		 * instrumentation that monitors reads.
-		 */	\
-		asm("" :: "rm" (*reinterpret_cast<const TYPE *>(sb.data())));	\
+		DXX_COMPILER_ASSUME_READ(*reinterpret_cast<const TYPE *>(sb.data()));	\
 	}	\
 	else	\
 
@@ -96,7 +94,7 @@ static void DXX_CHECK_VAR_IS_DEFINED(const T &b)
 		 * individually.
 		 */
 		for (const auto &i : sb)
-			asm("" :: "rm" (i));
+			DXX_COMPILER_ASSUME_READ(i);
 	}
 	}
 }

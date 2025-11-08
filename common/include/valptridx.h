@@ -15,6 +15,7 @@
 #include <utility>
 #include "fwd-valptridx.h"
 #include "pack.h"
+#include "compiler-compat.h"
 #include "compiler-poison.h"
 
 #ifdef DXX_CONSTANT_TRUE
@@ -125,7 +126,15 @@ public:
 		 * retrieve these values, even if the values would otherwise be unused
 		 * and optimized out.
 		 */
+#if defined(__GNUC__)
 		__asm__ __volatile__("" :: DXX_VALPTRIDX_REPORT_STANDARD_ASM_LOAD_COMMA_R_VARS "rm" (array), "rm" (supplied_index), "rm" (expected_pointer), "rm" (actual_pointer));
+#else
+		DXX_COMPILER_ASSUME_READ(array);
+		DXX_COMPILER_ASSUME_READ(supplied_index);
+		DXX_COMPILER_ASSUME_READ(expected_pointer);
+		DXX_COMPILER_ASSUME_READ(actual_pointer);
+		DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_N_VOID_VARS();
+#endif
 		__builtin_trap();
 	}
 };
@@ -138,7 +147,13 @@ public:
 	DXX_VALPTRIDX_WARN_CALL_NOT_OPTIMIZED_OUT
 	static void report(DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_R_DEFN_VARS const void *const array, const unsigned long supplied_index)
 	{
+#if defined(__GNUC__)
 		__asm__ __volatile__("" :: DXX_VALPTRIDX_REPORT_STANDARD_ASM_LOAD_COMMA_R_VARS "rm" (array), "rm" (supplied_index));
+#else
+		DXX_COMPILER_ASSUME_READ(array);
+		DXX_COMPILER_ASSUME_READ(supplied_index);
+		DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_N_VOID_VARS();
+#endif
 		__builtin_trap();
 	}
 };
@@ -151,7 +166,11 @@ public:
 	DXX_VALPTRIDX_WARN_CALL_NOT_OPTIMIZED_OUT
 	static void report(DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_N_DEFN_VARS)
 	{
+#if defined(__GNUC__)
 		__asm__ __volatile__("" :: DXX_VALPTRIDX_REPORT_STANDARD_ASM_LOAD_COMMA_N_VARS);
+#else
+		DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_N_VOID_VARS();
+#endif
 		__builtin_trap();
 	}
 	[[noreturn]]
@@ -159,7 +178,12 @@ public:
 	DXX_VALPTRIDX_WARN_CALL_NOT_OPTIMIZED_OUT
 	static void report(DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_R_DEFN_VARS const void *const array)
 	{
+#if defined(__GNUC__)
 		__asm__ __volatile__("" :: DXX_VALPTRIDX_REPORT_STANDARD_ASM_LOAD_COMMA_R_VARS "rm" (array));
+#else
+		DXX_COMPILER_ASSUME_READ(array);
+		DXX_VALPTRIDX_REPORT_STANDARD_LEADER_COMMA_N_VOID_VARS();
+#endif
 		__builtin_trap();
 	}
 };

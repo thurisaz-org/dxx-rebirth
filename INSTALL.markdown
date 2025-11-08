@@ -12,11 +12,7 @@ The DXX-Rebirth maintainers have no control over the sites linked below.  The ma
 * C++ compiler with support for selected C++20 features.  One of:
     * [gcc](https://gcc.gnu.org/) 12, 13, or 14
     * [clang](https://clang.llvm.org/) 16.0 or later
-    * Microsoft Visual Studio is **not** supported at this time.
-	  Visual Studio 2022 release notes indicate it has sufficient C++ support
-	  that it should be able to compile Rebirth.  However, due to limitations
-	  of the Visual Studio installation environment, the core team does not
-	  use, test, or support Visual Studio.
+    * [Microsoft Visual Studio](https://visualstudio.microsoft.com/vs/community/) 2022 (experimental; build via `scons win32_toolchain=msvc`)
 * [SDL 1.2](https://www.libsdl.org/).
 SDL 2 is also supported, and will become the default soon.
 * [PhysicsFS](https://icculus.org/physfs/).
@@ -57,6 +53,7 @@ If you are not sure whether your system is Windows x86 or Windows x64, use the p
 * C++ compiler
     * mingw-gcc: [Getting Started](http://www.mingw.org/wiki/Getting_Started) |
 	[Direct download](https://sourceforge.net/projects/mingw/files/latest/download)
+    * or Microsoft Visual Studio 2022 Build Tools (run SCons with `win32_toolchain=msvc`)
 * [SDL 1.2 x86 zip](https://www.libsdl.org/release/SDL-1.2.15-win32.zip) |
 [SDL 1.2 x64 zip](https://www.libsdl.org/release/SDL-1.2.15-win32-x64.zip)
 * No published PhysFS package for Windows is known.
@@ -69,6 +66,12 @@ environment.
 
 #### MSYS2/mingw-w64 (Windows alternate method)
 * `pacman -S git ${MINGW_PACKAGE_PREFIX}-{gcc,pkgconf,scons,SDL,SDL_image,SDL_mixer,libpng,physfs}`
+
+#### Visual Studio (Windows alternate method)
+* Install the Visual Studio 2022 Build Tools workload with C++ components.
+* Launch an x64 Native Tools command prompt.
+* Ensure SDL, SDL_image, SDL_mixer, and PhysFS libraries built for MSVC are on your include/lib paths.
+* Run `scons win32_toolchain=msvc`.
 
 #### Linux
 Install the listed prerequisites through your system package manager.
